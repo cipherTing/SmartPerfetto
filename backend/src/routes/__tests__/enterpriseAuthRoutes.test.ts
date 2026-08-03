@@ -182,6 +182,31 @@ describe('enterprise auth routes', () => {
     }
   });
 
+  test('keeps a verified OIDC display name when a later login omits it', () => {
+    const issuer = 'https://idp.example.test';
+    const subject = 'stable-name-sub';
+    const service = new EnterpriseSsoService(db);
+
+    service.completeOidcLogin({
+      issuer,
+      subject,
+      email: 'stable@example.test',
+      displayName: '真实姓名',
+      claims: {sub: subject, email: 'stable@example.test', name: '真实姓名'},
+    });
+    service.completeOidcLogin({
+      issuer,
+      subject,
+      email: 'stable@example.test',
+      claims: {sub: subject, email: 'stable@example.test'},
+    });
+
+    const stored = db.prepare<unknown[], {display_name: string}>(
+      'SELECT display_name FROM users WHERE id = ?',
+    ).get(ssoUserId(issuer, subject));
+    expect(stored?.display_name).toBe('真实姓名');
+  });
+
   test('runs OIDC callback into workspace-selection onboarding and audit, then authenticates selected workspace', async () => {
     const issuer = 'https://idp.example.test';
     const subject = 'alice-sub';

@@ -1143,6 +1143,86 @@ router.get('/stats', async (req, res) => {
   }
 });
 
+// GET /api/traces/leases/:leaseId/connection - authoritative AI connection state
+// Must stay before /:id routes. The lease store lookup is scope-bound, so a
+// caller cannot use this endpoint to discover another tenant/workspace trace.
+router.get('/leases/:leaseId/connection', async (req, res) => {
+  try {
+    const context = requireRequestContext(req);
+    if (!hasRbacPermission(context, 'trace:read')) {
+      return sendForbidden(res, 'Lease connection status requires trace:read permission');
+    }
+    if (!enterpriseLeasesEnabled()) {
+      return res.status(404).json({
+        success: false,
+        code: 'LEASE_CONNECTION_UNAVAILABLE',
+        error: 'Trace processor leases are not enabled',
+      });
+    }
+
+    const leaseId = req.params.leaseId?.trim();
+    if (!leaseId) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_LEASE_ID',
+        error: 'leaseId is required',
+      });
+    }
+
+    const scope = leaseScopeFromContext(context);
+    const lease = getTraceProcessorLeaseStore().getLeaseById(scope, leaseId);
+    if (!lease) {
+      return res.status(404).json({
+        success: false,
+        code: 'LEASE_NOT_FOUND',
+        error: 'Trace processor lease not found',
+      });
+    }
+
+    const metadata = await readTraceMetadataForContext(lease.traceId, context);
+    const processor = TraceProcessorFactory.getStats().processors.find(item =>
+      item.traceId === lease.traceId && (
+        lease.mode === 'isolated'
+          ? item.leaseId === lease.id
+          : (item.leaseMode ?? 'shared') === 'shared'
+      ),
+    );
+    const processorReady = processor !== undefined;
+    const connectionState =
+      !metadata
+        ? 'trace_deleted'
+        : lease.state === 'released' || lease.state === 'draining'
+          ? 'lease_expired'
+          : lease.state === 'pending' || lease.state === 'starting' || lease.state === 'restarting'
+            ? 'preparing'
+            : lease.state === 'failed' || lease.state === 'crashed' || !processorReady
+              ? 'backend_unavailable'
+              : 'ready';
+
+    res.json({
+      success: true,
+      state: connectionState,
+      traceId: lease.traceId,
+      processorReady,
+      lease: {
+        id: lease.id,
+        mode: lease.mode,
+        state: lease.state,
+        queueLength: processor ? processorQueueLength(processor) : 0,
+        heartbeatAt: lease.heartbeatAt,
+        expiresAt: lease.expiresAt,
+      },
+    });
+  } catch (error: any) {
+    console.error('[Traces] Lease connection status error:', error);
+    res.status(500).json({
+      success: false,
+      code: 'LEASE_CONNECTION_STATUS_FAILED',
+      error: error.message,
+    });
+  }
+});
+
 // POST /api/traces/cleanup - Cleanup all resources
 // IMPORTANT: Must be before /:id to avoid matching "cleanup" as an id
 router.post('/cleanup', async (req, res) => {

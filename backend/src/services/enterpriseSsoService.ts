@@ -453,7 +453,8 @@ export class EnterpriseSsoService {
 
     const userId = this.userIdFor(userInfo);
     const transaction = this.db.transaction(() => {
-      const createdUser = this.upsertTenantAndUser(tenantId, userInfo);
+      const displayName = this.displayNameFor(tenantId, userInfo);
+      const createdUser = this.upsertTenantAndUser(tenantId, userInfo, displayName);
       if (createdUser) {
         this.recordAudit({
           tenantId,
@@ -487,7 +488,7 @@ export class EnterpriseSsoService {
         roles: effectiveRoles,
         scopes,
         email: userInfo.email,
-        displayName: userInfo.displayName,
+        displayName,
       });
 
       this.recordAudit({
@@ -545,7 +546,7 @@ export class EnterpriseSsoService {
         user: {
           id: userId,
           email: userInfo.email || `${userId}@sso.local`,
-          ...(userInfo.displayName ? { displayName: userInfo.displayName } : {}),
+          displayName,
         },
         tenant: { id: tenantId, name: tenantId },
         workspace: {
@@ -875,7 +876,25 @@ export class EnterpriseSsoService {
       .slice(0, 12);
   }
 
-  private upsertTenantAndUser(tenantId: string, userInfo: EnterpriseOidcUserInfo): boolean {
+  private displayNameFor(tenantId: string, userInfo: EnterpriseOidcUserInfo): string {
+    const claimedName = userInfo.displayName?.trim();
+    if (claimedName) return claimedName;
+
+    const userId = this.userIdFor(userInfo);
+    const existing = this.db.prepare<unknown[], {display_name: string | null}>(
+      'SELECT display_name FROM users WHERE id = ? AND tenant_id = ?',
+    ).get(userId, tenantId);
+    const storedName = existing?.display_name?.trim();
+    if (storedName) return storedName;
+
+    return userInfo.email?.trim() || `${userId}@sso.local`;
+  }
+
+  private upsertTenantAndUser(
+    tenantId: string,
+    userInfo: EnterpriseOidcUserInfo,
+    displayName: string,
+  ): boolean {
     const userId = this.userIdFor(userInfo);
     const existing = this.db.prepare<unknown[], { id: string; tenant_id: string }>(
       'SELECT id, tenant_id FROM users WHERE id = ?',
@@ -900,7 +919,7 @@ export class EnterpriseSsoService {
       userId,
       tenantId,
       userInfo.email || `${this.userIdFor(userInfo)}@sso.local`,
-      userInfo.displayName || userInfo.email || this.userIdFor(userInfo),
+      displayName,
       `${userInfo.issuer}|${userInfo.subject}`,
       now,
       now,
